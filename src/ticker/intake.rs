@@ -704,6 +704,9 @@ impl Reconciler {
                 return Vec::new();
             }
             r.status = Status::Active;
+            // Delegating a finished issue again asks for more work: the
+            // coordinator is prompted again, as a reply would make it.
+            r.finished = false;
             if r.interrupt == Some(Interrupt::Detach) {
                 r.interrupt = None;
             }
