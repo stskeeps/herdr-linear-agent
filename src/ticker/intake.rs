@@ -699,14 +699,18 @@ impl Reconciler {
             return Ok(());
         }
         self.changed_at.insert(record.issue_id.clone(), read_at);
-        self.update_and_push(run, |r| {
+        let restarted_at = read_at.to_string();
+        self.update_and_push(run, move |r| {
             if r.status == Status::Active {
                 return Vec::new();
             }
             r.status = Status::Active;
             // Delegating a finished issue again asks for more work: the
-            // coordinator is prompted again, as a reply would make it.
+            // coordinator is prompted again, as a reply would make it, and
+            // the run-timeout window starts over.
             r.finished = false;
+            r.timeout_asked = false;
+            r.timeout_since = restarted_at;
             if r.interrupt == Some(Interrupt::Detach) {
                 r.interrupt = None;
             }
