@@ -638,7 +638,10 @@ impl Reconciler {
                 }
             }
             if let Some(run) = run {
-                if let Err(error) = self.reactivate(&run, delegated.read_at).await {
+                if let Err(error) = self
+                    .reactivate(&run, delegated.read_at, open_session(issue))
+                    .await
+                {
                     d.fail(&run.key, &error);
                 }
                 continue;
@@ -688,7 +691,12 @@ impl Reconciler {
 
     /// A detached or closed run whose issue is delegated again, in a list
     /// read after the run stopped, becomes active again.
-    async fn reactivate(&mut self, run: &Run, read_at: Timestamp) -> Result<()> {
+    async fn reactivate(
+        &mut self,
+        run: &Run,
+        read_at: Timestamp,
+        session: Option<String>,
+    ) -> Result<()> {
         let record = run.record()?;
         if record.status == Status::Active
             || self
@@ -705,6 +713,13 @@ impl Reconciler {
                 return Vec::new();
             }
             r.status = Status::Active;
+            // Delegating again opens a new Linear session: post there, or
+            // the new session gets nothing and Linear shows it as failed. A
+            // question asked in the old session can no longer be answered.
+            if let Some(session) = session.filter(|s| *s != r.session_id) {
+                r.session_id = session;
+                r.awaiting_reply = None;
+            }
             // Delegating a finished issue again asks for more work: the
             // coordinator is prompted again, as a reply would make it, and
             // the run-timeout window starts over.
