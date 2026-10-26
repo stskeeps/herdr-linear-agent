@@ -15,7 +15,9 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::ApiError;
-use super::api::{self, Activity, Content, IssueDetail, IssueRef, IssueStatus, RunUpdate};
+use super::api::{
+    self, Activity, Content, IssueDetail, IssueRef, IssueStatus, ReviewIssue, RunUpdate,
+};
 use super::client::LinearApi;
 use super::transport::RateHeaders;
 use crate::config;
@@ -60,6 +62,7 @@ enum Did {
     Intake,
     RunRead,
     Flush,
+    Reviews,
 }
 
 /// The last successful poll of the delegated issues.
@@ -69,10 +72,19 @@ pub struct Delegated {
     pub issues: Vec<IssueRef>,
 }
 
+/// The last successful read of the issues in the review state of the teams
+/// with `review_videos`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InReview {
+    pub read_at: Timestamp,
+    pub issues: Vec<ReviewIssue>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinearLevel {
     pub app_user: Option<String>,
     pub delegated: Option<Delegated>,
+    pub in_review: Option<InReview>,
 }
 
 /// Each workspace's level, by the config's name for the workspace.
@@ -160,6 +172,10 @@ pub struct LinearTask {
     /// The config's name for the workspace this task reads and writes.
     workspace: String,
     teams: Vec<String>,
+    /// The teams with `review_videos`, each with its review state.
+    review_teams: Vec<(String, String)>,
+    review_every: SignedDuration,
+    last_review: Option<Timestamp>,
     intake_interval: SignedDuration,
     run_read_interval: SignedDuration,
     /// The intervals in effect: the configured ones, stretched while the
@@ -207,6 +223,14 @@ impl LinearTask {
         LinearTask {
             workspace: name.to_string(),
             teams: workspace.teams.keys().cloned().collect(),
+            review_teams: workspace
+                .teams
+                .iter()
+                .filter(|(_, team)| team.review_videos)
+                .map(|(key, team)| (key.clone(), team.review_state.clone()))
+                .collect(),
+            review_every: seconds(300),
+            last_review: None,
             intake_interval,
             run_read_interval,
             intake_every: intake_interval,
@@ -227,6 +251,12 @@ impl LinearTask {
             answered: BTreeSet::new(),
             log: Vec::new(),
         }
+    }
+
+    /// Sets the interval of the review-state read.
+    pub fn with_review_interval(mut self, seconds_between: u64) -> Self {
+        self.review_every = seconds(seconds_between);
+        self
     }
 
     /// Makes both intervals due, so the next `step_into` polls and reads.
@@ -296,9 +326,21 @@ impl LinearTask {
         self.paused_until = None;
         self.limited = false;
         let order = if self.short {
-            [Did::Flush, Did::Viewer, Did::RunRead, Did::Intake]
+            [
+                Did::Flush,
+                Did::Viewer,
+                Did::RunRead,
+                Did::Intake,
+                Did::Reviews,
+            ]
         } else {
-            [Did::Viewer, Did::Intake, Did::RunRead, Did::Flush]
+            [
+                Did::Viewer,
+                Did::Intake,
+                Did::RunRead,
+                Did::Flush,
+                Did::Reviews,
+            ]
         };
         // The viewer is retried on the run-read interval; run reads wait for it.
         let read_due = due(self.last_read, self.read_every, now);
@@ -329,6 +371,15 @@ impl LinearTask {
                 Did::Flush => {
                     self.flush(client, queries, now, events).await;
                     self.answer(client, declines).await;
+                }
+                // Reviews wait while the budget is short.
+                Did::Reviews
+                    if !self.short
+                        && !self.review_teams.is_empty()
+                        && due(self.last_review, self.review_every, now) =>
+                {
+                    self.last_review = Some(now);
+                    self.reviews(client, now).await;
                 }
                 _ => {}
             }
@@ -377,6 +428,28 @@ impl LinearTask {
                 }
             }
         }
+    }
+
+    async fn reviews(&mut self, client: &impl LinearApi, now: Timestamp) {
+        let mut issues = Vec::new();
+        for (team, state) in self.review_teams.clone() {
+            let result = client.review_issues(&team, &state).await;
+            self.observe(client);
+            match result {
+                Ok(found) => issues.extend(found),
+                Err(error) => {
+                    if !self.hit(&error) {
+                        self.log
+                            .push(format!("{}: review read: {error}", self.workspace));
+                    }
+                    return;
+                }
+            }
+        }
+        self.level.in_review = Some(InReview {
+            read_at: now,
+            issues,
+        });
     }
 
     /// Pauses every read and write until the latest reset known, or else

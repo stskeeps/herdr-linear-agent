@@ -36,6 +36,8 @@ pub struct Config {
     #[serde(default)]
     pub claude: Claude,
     #[serde(default)]
+    pub reviews: Reviews,
+    #[serde(default)]
     pub repositories: BTreeMap<String, Repository>,
     /// Read from the profile folders, never from `config.toml`.
     #[serde(skip)]
@@ -91,6 +93,11 @@ pub struct Team {
     /// state with the lowest position.
     #[serde(default)]
     pub start_state: Option<String>,
+    /// Review the pull requests of issues that newly enter `review_state`
+    /// without being delegated to the app user: the ticker starts
+    /// `reviews.command` for each pull request linked to such an issue.
+    #[serde(default)]
+    pub review_videos: bool,
 }
 
 impl Team {
@@ -179,6 +186,35 @@ pub struct Claude {
     /// `hasTrustDialogAccepted` for the folder (and the worktree's main
     /// checkout) in `~/.claude.json`.
     pub auto_accept_trust_dialog: bool,
+}
+
+/// How the ticker reviews the pull requests of issues that enter a team's
+/// review state, for teams with `review_videos`.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Reviews {
+    /// The review command, an absolute path. It is started detached as
+    /// `<command> <pr-url> <work-dir>/video.mp4`, with `PR_VIDEO_WORK` set to
+    /// the work directory, and does its own posting.
+    pub command: PathBuf,
+    /// Where each pull request's work directory goes; the state folder's
+    /// `reviews` when unset. Never a tmpfs: a work directory holds a clone.
+    pub work_dir: Option<PathBuf>,
+    /// Reviews running at once; the rest wait.
+    pub max_running: u32,
+    /// Seconds between two reads of the issues in the review states.
+    pub interval_seconds: u64,
+}
+
+impl Default for Reviews {
+    fn default() -> Self {
+        Reviews {
+            command: PathBuf::new(),
+            work_dir: None,
+            max_running: 2,
+            interval_seconds: 300,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -397,6 +433,29 @@ impl Config {
                     "workspaces.{name}.{key} must be between 1 and {MAX_LINEAR_INTERVAL}"
                 );
             }
+        }
+        if self
+            .workspaces
+            .values()
+            .any(|w| w.teams.values().any(|t| t.review_videos))
+        {
+            let reviews = &self.reviews;
+            ensure!(
+                reviews.command.is_absolute(),
+                "reviews.command must be an absolute path when a team sets review_videos"
+            );
+            ensure!(
+                reviews.work_dir.as_ref().is_none_or(|d| d.is_absolute()),
+                "reviews.work_dir must be an absolute path"
+            );
+            ensure!(
+                reviews.max_running >= 1,
+                "reviews.max_running must be at least 1"
+            );
+            ensure!(
+                (60..=MAX_LINEAR_INTERVAL).contains(&reviews.interval_seconds),
+                "reviews.interval_seconds must be between 60 and {MAX_LINEAR_INTERVAL}"
+            );
         }
         let limits = &self.limits;
         ensure!(

@@ -43,6 +43,18 @@ const DELEGATED_QUERY: &str = r#"query HerdrLinearAgentDelegatedIssues($teamKeys
   }
 }"#;
 
+const REVIEW_QUERY: &str = r#"query HerdrLinearAgentInReview($teamKey: String!, $state: String!, $after: String) {
+  viewer { id app isMe }
+  issues(
+    first: 50
+    after: $after
+    filter: { team: { key: { eq: $teamKey } }, state: { name: { eqIgnoreCase: $state } } }
+  ) {
+    nodes { id identifier delegate { id } attachments(first: 20) { nodes { url } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}"#;
+
 const ISSUE_QUERY: &str = r#"query HerdrLinearAgentIssue($id: String!) {
   viewer { id app isMe }
   issue(id: $id) {
@@ -128,6 +140,17 @@ pub struct Viewer {
 }
 
 /// One delegated issue as the poll sees it.
+/// An issue in a team's review state, with the URLs attached to it (Linear's
+/// GitHub integration attaches the pull requests it links).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewIssue {
+    pub id: String,
+    pub identifier: String,
+    /// The user or app user the issue is delegated to, if any.
+    pub delegate: Option<String>,
+    pub urls: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueRef {
@@ -414,6 +437,42 @@ pub trait LinearApi: Sync {
                         .unwrap_or_default()
                         .to_string();
                     issues.push(issue);
+                }
+                let info = &page["pageInfo"];
+                if info["hasNextPage"].as_bool() != Some(true) {
+                    break;
+                }
+                after = Some(text(info, "endCursor")?);
+            }
+            Ok(issues)
+        }
+    }
+
+    /// The team's issues in the workflow state named `state`
+    /// (case-insensitive), with their delegate and attachment URLs.
+    fn review_issues(
+        &self,
+        team_key: &str,
+        state: &str,
+    ) -> impl Future<Output = Result<Vec<ReviewIssue>, ApiError>> + Send {
+        async move {
+            let mut issues = Vec::new();
+            let mut after: Option<String> = None;
+            for _ in 0..MAX_PAGES {
+                let variables = json!({ "teamKey": team_key, "state": state, "after": after });
+                let data = self
+                    .execute("HerdrLinearAgentInReview", REVIEW_QUERY, variables, false)
+                    .await?;
+                let page = field(&data, "issues")?;
+                for node in nodes(page) {
+                    issues.push(ReviewIssue {
+                        id: text(node, "id")?,
+                        identifier: text(node, "identifier")?,
+                        delegate: node["delegate"]["id"].as_str().map(str::to_string),
+                        urls: nodes(&node["attachments"])
+                            .filter_map(|a| a["url"].as_str().map(str::to_string))
+                            .collect(),
+                    });
                 }
                 let info = &page["pageInfo"];
                 if info["hasNextPage"].as_bool() != Some(true) {

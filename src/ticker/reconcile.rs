@@ -201,6 +201,8 @@ pub struct Reconciler {
     pub(super) changed_at: BTreeMap<String, Timestamp>,
     /// Per workspace, the read time of the delegated list intake last used.
     pub(super) intake_read: BTreeMap<String, Timestamp>,
+    /// Per workspace, the read time of the review-state read last used.
+    pub(super) review_read: BTreeMap<String, Timestamp>,
     /// Runs whose outbox is blocked, by issue id, and since when.
     pub(super) failing: BTreeMap<String, Timestamp>,
     pub(super) failure_notified: bool,
@@ -357,6 +359,7 @@ impl Reconciler {
             reported: BTreeMap::new(),
             changed_at: BTreeMap::new(),
             intake_read: BTreeMap::new(),
+            review_read: BTreeMap::new(),
             failing: BTreeMap::new(),
             failure_notified: false,
             heartbeats: BTreeMap::new(),
@@ -532,6 +535,7 @@ impl Reconciler {
             self.apply_event(d, levels, whole, event, now).await;
         }
         self.intake(d, levels, now).await;
+        self.reviews(d, levels).await;
         if let Some(snapshot) = snap {
             self.deliver_interrupts(d, snapshot).await;
         }
@@ -956,6 +960,7 @@ mod tests {
                         }),
                     }],
                 }),
+                in_review: None,
             },
         )])
     }

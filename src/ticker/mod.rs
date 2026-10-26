@@ -7,6 +7,7 @@ mod intake;
 mod launch;
 mod postmortems;
 pub mod reconcile;
+mod reviews;
 #[cfg(test)]
 mod scenarios;
 mod watching;
@@ -499,6 +500,7 @@ async fn serve(
         let task = linear(
             name.clone(),
             workspace.clone(),
+            config.reviews.interval_seconds,
             state_dir.to_path_buf(),
             links,
             log.clone(),
@@ -601,6 +603,7 @@ async fn supervise(state_dir: &Path, link: watch::Receiver<Link>) -> String {
 async fn linear(
     name: String,
     workspace: crate::config::Workspace,
+    review_interval: u64,
     state_dir: std::path::PathBuf,
     links: Links,
     log: Arc<Log>,
@@ -626,6 +629,7 @@ async fn linear(
         }
     };
     LinearTask::new(&name, &workspace)
+        .with_review_interval(review_interval)
         .run(&client, links, Timestamp::now, |line| log.line(line))
         .await;
 }
