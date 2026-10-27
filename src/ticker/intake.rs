@@ -388,15 +388,13 @@ impl Reconciler {
                         r.coordinator.recovery = crate::run::Recovery::None;
                     }
                     if let Some(wait) = r.awaiting_reply.take() {
-                        if wait.reason == WaitReason::RunTimeout {
-                            r.timeout_since = restart_window.clone();
-                        }
                         r.cleared_wait_id = wait.activity_id;
                     }
-                    if r.timeout_asked {
-                        r.timeout_asked = false;
-                        r.timeout_since = restart_window;
-                    }
+                    // A person just talked to the run: the window before it
+                    // asks whether to continue starts over, so a reply that
+                    // restarts an idle run is not met by that question.
+                    r.timeout_asked = false;
+                    r.timeout_since = restart_window;
                     if r.coordinator_lost && resume {
                         r.coordinator_lost = false;
                         r.coordinator.repend();
