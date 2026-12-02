@@ -65,6 +65,69 @@ fn delegation(key: &str, issue: &IssueRef, delegators: &[String]) -> Delegation 
 }
 
 /// The session of the issue's delegation, unless it has ended.
+/// The order intake looks at delegated issues, so that when slots are short
+/// the most urgent issue gets the next one: by Linear priority (urgent first,
+/// no priority last), then the earliest delegated first.
+fn pickup_order(issues: &[IssueRef]) -> Vec<&IssueRef> {
+    let rank = |issue: &IssueRef| match issue.priority as u8 {
+        p @ 1..=4 => p,
+        _ => 5,
+    };
+    let mut order: Vec<&IssueRef> = issues.iter().collect();
+    order.sort_by(|a, b| {
+        let at = |issue: &IssueRef| {
+            issue
+                .delegator
+                .as_ref()
+                .map(|d| d.at.clone())
+                .unwrap_or_default()
+        };
+        rank(a).cmp(&rank(b)).then_with(|| at(a).cmp(&at(b)))
+    });
+    order
+}
+
+#[cfg(test)]
+mod pickup_order_tests {
+    use super::*;
+    use crate::linear::api::Delegator;
+
+    fn issue(key: &str, priority: f64, at: &str) -> IssueRef {
+        IssueRef {
+            id: key.into(),
+            identifier: key.into(),
+            title: String::new(),
+            url: String::new(),
+            updated_at: String::new(),
+            state: "unstarted".into(),
+            team: "DATA".into(),
+            priority,
+            state_name: "Todo".into(),
+            delegator: Some(Delegator {
+                user: None,
+                at: at.into(),
+            }),
+            session: None,
+        }
+    }
+
+    #[test]
+    fn urgent_issues_come_first_and_unprioritised_ones_last() {
+        let issues = vec![
+            issue("NONE", 0.0, "2026-01-01T00:00:00Z"),
+            issue("LOW", 4.0, "2026-01-01T00:00:00Z"),
+            issue("URGENT", 1.0, "2026-01-03T00:00:00Z"),
+            issue("HIGH-LATE", 2.0, "2026-01-02T00:00:00Z"),
+            issue("HIGH-EARLY", 2.0, "2026-01-01T00:00:00Z"),
+        ];
+        let keys: Vec<&str> = pickup_order(&issues)
+            .iter()
+            .map(|i| i.identifier.as_str())
+            .collect();
+        assert_eq!(keys, ["URGENT", "HIGH-EARLY", "HIGH-LATE", "LOW", "NONE"]);
+    }
+}
+
 fn open_session(issue: &IssueRef) -> Option<String> {
     issue
         .session
@@ -599,7 +662,7 @@ impl Reconciler {
         let runs_dir = d.ctx.runs_dir();
         let paused = d.ctx.state_dir().join("paused").exists();
         let mut declined = std::collections::BTreeMap::new();
-        for issue in &delegated.issues {
+        for issue in pickup_order(&delegated.issues) {
             // A close state ends a run like a completed one, but Linear still
             // lists the issue as delegated: leave it alone, or the run that
             // just closed would be reopened.

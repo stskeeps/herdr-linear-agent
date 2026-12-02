@@ -30,7 +30,7 @@ const DELEGATED_QUERY: &str = r#"query HerdrLinearAgentDelegatedIssues($teamKeys
     }
   ) {
     nodes {
-      id identifier title url updatedAt state { type name } team { key }
+      id identifier title url updatedAt priority state { type name } team { key }
       agentSessions(first: 10) {
         nodes {
           id status createdAt appUser { id } creator { id name }
@@ -163,6 +163,9 @@ pub struct IssueRef {
     pub state: String,
     #[serde(deserialize_with = "team_key")]
     pub team: String,
+    /// Linear's priority: 1 urgent, 2 high, 3 medium, 4 low, 0 none.
+    #[serde(default)]
+    pub priority: f64,
     /// The name of the issue's workflow state.
     #[serde(skip)]
     pub state_name: String,

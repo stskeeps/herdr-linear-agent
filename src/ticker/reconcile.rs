@@ -945,6 +945,7 @@ mod tests {
                         updated_at: T0.into(),
                         state: "unstarted".into(),
                         team: "DATA".into(),
+                        priority: 0.0,
                         state_name: "Todo".into(),
                         delegator: Some(crate::linear::api::Delegator {
                             user: Some(crate::linear::api::User {
